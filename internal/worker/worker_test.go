@@ -456,6 +456,41 @@ func TestOutcomeMapping(t *testing.T) {
 
 func TestActualRPSIsWithin5PercentOfTarget(t *testing.T) {
 	const (
+		target  = 200
+		workers = 4
+		ramp    = 500 * time.Millisecond
+		window  = 10 * time.Second
+	)
+	synctest.Test(t, func(t *testing.T) {
+		s := newFakeSender()
+		s.authDelay = 50 * time.Millisecond
+		rec := metrics.NewAtomicRecorder(workers, target)
+		limits := worker.NewLimits(100)
+		var cfgs []worker.Config
+		for id := 1; id <= workers; id++ {
+			cfg := config(s, rec, float64(target)/workers)
+			cfg.ID = id
+			cfg.Ramp = ramp
+			cfg.Limits = limits
+			cfgs = append(cfgs, cfg)
+		}
+		stop := start(cfgs...)
+		defer stop()
+
+		time.Sleep(ramp + 200*time.Millisecond)
+		before := rec.Report()
+		time.Sleep(window)
+		after := rec.Report()
+
+		actual := float64(after.Sent-before.Sent) / (after.Duration - before.Duration).Seconds()
+		if actual < target*0.95 || actual > target*1.05 {
+			t.Errorf("actual RPS after ramp = %.1f, want within 5%% of %d", actual, target)
+		}
+	})
+}
+
+func TestRateOverUDPDoesNotDependOnReplyDelay(t *testing.T) {
+	const (
 		secret  = "testsecret"
 		target  = 200
 		workers = 4
@@ -504,8 +539,8 @@ func TestActualRPSIsWithin5PercentOfTarget(t *testing.T) {
 	after := rec.Report()
 
 	actual := float64(after.Sent-before.Sent) / (after.Duration - before.Duration).Seconds()
-	if actual < target*0.95 || actual > target*1.05 {
-		t.Errorf("actual RPS after ramp = %.1f, want within 5%% of %d", actual, target)
+	if actual < target*0.75 || actual > target*1.25 {
+		t.Errorf("actual RPS after ramp = %.1f, want within 25%% of %d", actual, target)
 	}
 	if after.Accepted != after.Sent || after.Skipped != 0 {
 		t.Errorf("accepted %d of %d sent, skipped %d", after.Accepted, after.Sent, after.Skipped)

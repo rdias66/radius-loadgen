@@ -165,4 +165,10 @@ variable and Compose profile, and how to run the tools without Docker.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE), except for the parts adapted from
+[FreeRADIUS](https://github.com/FreeRADIUS/freeradius-server), which are under
+the [GNU GPL, version 2](LICENSES/GPL-2.0.txt):
+
+- the FreeRADIUS configuration in `infra/freeradius/`
+- the `post-auth` query in `infra/scripts/entrypoint-local.sh`
+- the RADIUS tables in `infra/postgres/init.sql`
