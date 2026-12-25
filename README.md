@@ -1,0 +1,168 @@
+# radius-loadgen
+
+A load generator for RADIUS servers, written in Go. It plays the part of an ISP's
+access devices (NAS): it logs subscribers in, opens accounting sessions and
+closes them, at a request rate you choose.
+
+Use it to find out how a RADIUS server and its database behave under load before
+real subscribers depend on them. A single test packet shows that a login works.
+It does not show what happens at 100 logins per second, when the IP pool fills
+and accounting writes queue up.
+
+The repository includes a Docker stack to test against: FreeRADIUS, PostgreSQL
+and pgBouncer, with the load generator behind a REST API.
+
+```mermaid
+flowchart LR
+    S["Simulator<br/>radius-loadgen"] -->|"RADIUS over UDP"| F["FreeRADIUS"]
+    F -->|"users, IP pool, sessions"| P[("PostgreSQL")]
+```
+
+## Quick Start
+
+You need Docker with Compose, and `curl`. The commands are for a POSIX shell
+(Linux, macOS, Git Bash).
+
+```bash
+git clone https://github.com/rdias66/radius-loadgen
+cd radius-loadgen
+docker compose --profile loadgen up -d --build
+```
+
+This builds the image, starts the stack, creates 1000 test users and serves the
+API on http://127.0.0.1:8080. No `.env` file is needed.
+
+Start a run of 50 logins per second:
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/simulation/start \
+  -H 'Content-Type: application/json' \
+  -d '{"workers":10,"rps":50,"ramp":"5s","accounting_enabled":true}'
+```
+
+```json
+{"status":"started"}
+```
+
+Let it run for some seconds, then read the metrics:
+
+```bash
+curl http://127.0.0.1:8080/api/metrics/snapshot
+```
+
+```json
+{
+  "duration_seconds": 30.131984996,
+  "workers": 10,
+  "target_rps": 50,
+  "actual_rps": 44.636953064278636,
+  "sent": 1345,
+  "accepted": 1345,
+  "rejected": 0,
+  "timeout": 0,
+  "error": 0,
+  "skipped": 0,
+  "latency_p50_ms": 8.375,
+  "latency_p95_ms": 20.25,
+  "latency_p99_ms": 38.5,
+  "latency_max_ms": 74.938,
+  "latency_mean_ms": 10.385760594795538
+}
+```
+
+`actual_rps` is the average since the start, so it includes the ramp.
+
+Stop the run, then stop the stack:
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/simulation/stop
+docker compose --profile loadgen down
+```
+
+The stack is for a test machine only. It has default passwords and a default
+shared secret, and it publishes RADIUS (1812, 1813/udp) and PostgreSQL (5432)
+on all network interfaces. The API has no authentication and listens on
+127.0.0.1 only.
+
+## What it does
+
+- Sends PAP `Access-Request` packets with `Message-Authenticator`.
+- For each accepted login, sends Accounting `Start`, optional `Interim-Update`,
+  and `Stop` when the session expires or the run ends.
+- Keeps a steady request rate, with a ramp-up and a cap on requests in flight.
+- Injects wrong passwords and duplicate MAC addresses at a set fraction.
+- Changes the rate and those fractions while running, through the API.
+- Reports accepted, rejected, timed out, failed and skipped requests, and
+  latency percentiles.
+
+It runs as an API server (above) or as a command line tool:
+
+```bash
+docker compose --profile loadgen run --rm --entrypoint loadgen api --duration 60s
+```
+
+It prints a report when it ends; see a
+[demo run](REFERENCE.md#command-line-tools).
+
+## Sample report
+
+Three recorded runs at a target of 150 logins per second:
+
+| run | actual logins/s | p50 ms | p95 ms | p99 ms | failed requests |
+|-----|-----------------|--------|--------|--------|-----------------|
+| 1 | 149.7 | 14.1 | 824 | 1200 | 0 |
+| 2 | 149.8 | 19.2 | 170 | 250 | 0 |
+| 3 | 150.0 | 15.9 | 130 | 190 | 0 |
+
+A login is one accepted `Access-Request` with its Accounting `Start` and, 30 s
+later, `Stop`. Latency covers answered `Access-Request`s only.
+
+## Performance
+
+- **150 logins/s** was sustained in three of three 62 s runs. It did **not**
+  hold in a single 300 s run: all logins were answered, but accounting fell
+  behind.
+- **100 logins/s** held for 302 s in one run.
+- Hardware: AMD Ryzen 5 5500 (12 logical CPUs), 31.9 GiB RAM, Windows 11,
+  Docker Desktop. The load generator and the server shared this one machine.
+- The limit was the database: the IP pool lookups.
+- The latency percentiles above are cumulative from the start of the run, so
+  they include the 10 s ramp and the warm-up.
+
+These figures describe this stack on this machine. Method, all runs and the
+limiting queries are in [bench/results.md](bench/results.md).
+
+## RADIUS notes
+
+**Message-Authenticator** (CVE-2024-3596). The stack requires it on every
+`Access-Request`, and FreeRADIUS does not reply to a bad one:
+
+| request | reply | `radius.log` |
+|---------|-------|--------------|
+| wrong signature, for example from a wrong shared secret | none | one `Info` line |
+| no `Message-Authenticator` | none | nothing at the shipped log level |
+
+The `Info` line reads `Dropping packet without response because of error: ...
+invalid Message-Authenticator!  (Shared secret is incorrect.)`. Both cases look
+like a timeout on the client. A log filter on `Error` or `Warning` misses them.
+
+To compute the attribute (RFC 3579): set 16 zero bytes, encode the packet, take
+HMAC-MD5 of it with the shared secret, write the result into the attribute, and
+send without changing anything else.
+
+**Framed-IP-Address.** The simulator returns the address from `Access-Accept` in
+every accounting packet. The server needs it to release the address on `Stop`.
+If an `Access-Accept` carries no address, no accounting session is opened.
+
+**UDP.** There is no connection and no delivery guarantee. A lost or dropped
+packet shows up as a timeout. The RADIUS library retransmits; do not add retries
+on top of it.
+
+## Reference
+
+[REFERENCE.md](REFERENCE.md) lists every API endpoint, CLI flag, environment
+variable and Compose profile, and how to run the tools without Docker.
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,52 @@
+# Compiled binaries and build output
+bin/
+dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binaries (go test -c)
+*.test
+
+# Coverage output
+coverage.out
+coverage.html
+*.out
+
+# Dependency directory (not used — module mode only)
+vendor/
+
+# Go workspace sum (go.work is committed if present, go.work.sum is not)
+go.work.sum
+
+# Benchmark results are committed; raw run outputs are not
+bench/*.tmp
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Environment / secrets — never commit
+.env
+.env.local
+.env.*.local
+
+# Air hot-reload temp directory
+tmp/
+
+# Docker volumes (if accidentally created in project dir)
+postgres_data/
+postgres_replica_data/
+
+# TLS / certificates
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx

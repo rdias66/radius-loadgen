@@ -1,0 +1,7 @@
+# Shell scripts run inside Linux containers: keep them LF on every checkout.
+*.sh text eol=lf
+
+# Go tooling compares bytes: gofmt and go mod tidy expect LF on every checkout.
+*.go   text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf

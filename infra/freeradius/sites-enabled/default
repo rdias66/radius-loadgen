@@ -1,0 +1,211 @@
+# =============================================================
+# sites-enabled/default — Primary virtual server
+# AAA processing pipeline for auth and accounting.
+# Reference: https://wiki.freeradius.org/config/Sites-and-Modules
+# =============================================================
+server default {
+
+    listen {
+        type   = auth
+        ipaddr = *
+        port   = 1812
+        limit {
+            max_connections = 64
+            lifetime        = 0
+            idle_timeout    = 30
+        }
+    }
+
+    listen {
+        type   = acct
+        ipaddr = *
+        port   = 1813
+    }
+
+    # =========================================================
+    # Authorize
+    # Runs on every Access-Request. Determines Auth-Type.
+    # SECURITY: The '-' prefix on cache/sql makes the module
+    # non-fatal if not loaded — safe for optional profiles.
+    # =========================================================
+    authorize {
+        preprocess
+        eap
+
+        # Cache lookup — returns cached result within TTL.
+        # SECURITY: Revoked users remain authorized until
+        # their cache entry expires (RADIUS_CACHE_TTL seconds).
+        # Loaded only when cache profile is active.
+        -cache
+
+        # SQL backend — fetches Cleartext-Password and reply
+        # attributes from PostgreSQL via pgBouncer.
+        sql
+
+        # Tell sqlippool which pool to allocate from.
+        # The sqlippool queries use %{control:Pool-Name} to find rows
+        # in radippool where pool_name = 'local'. This must be set
+        # before post-auth runs.
+        update control {
+            Pool-Name := "local"
+        }
+
+        # pap MUST appear after sql in authorize.
+        # sql puts the Cleartext-Password into the control list.
+        # pap then inspects the incoming User-Password attribute,
+        # compares it against control:Cleartext-Password, and sets
+        # Auth-Type := PAP so the authenticate section knows what
+        # to do. Without this, Auth-Type is never set and the
+        # if (!control:Auth-Type) block below rejects every request.
+        pap
+
+        # files  # flat-file fallback — dev/test only
+
+        # No Auth-Type means sql found no password: the user is not in
+        # radcheck. The message is the reject reason in radius.log
+        # ("Login incorrect (User not found)") and the event feed;
+        # radpostauth has no column for it. Keep Auth-Type := Reject
+        # rather than "reject" here: rejecting in authorize logs a second
+        # "Invalid user" line for the same request.
+        if (!control:Auth-Type) {
+            update request {
+                &Module-Failure-Message := "User not found"
+            }
+            update control {
+                Auth-Type := Reject
+            }
+        }
+    }
+
+    # =========================================================
+    # Authenticate
+    # =========================================================
+    authenticate {
+        Auth-Type PAP {
+            pap
+        }
+        Auth-Type CHAP {
+            chap
+        }
+        Auth-Type MS-CHAP {
+            mschap
+        }
+        # EAP — required by the eap module even if no clients use EAP.
+        # The module checks for this section at startup and fails without it.
+        Auth-Type EAP {
+            eap
+        }
+    }
+
+    # =========================================================
+    # Post-Auth
+    # =========================================================
+    post-auth {
+        # Duplicate-MAC policy. Runs first in post-auth, so it only
+        # applies to requests that already passed authentication (an
+        # unauthenticated client never learns who holds a MAC) and before
+        # sqlippool allocates an address. A cached accept still reaches
+        # post-auth, so the cache cannot bypass it.
+        # If another user holds an open session (acctstoptime IS NULL) on
+        # this Calling-Station-Id, reject with a fixed message. Log readers classify rejects by this text:
+        # keep the "Duplicate MAC " prefix stable.
+        # %{sql:...} escapes the attributes it expands, so MAC and
+        # User-Name are safe to interpolate.
+        if (&Calling-Station-Id) {
+            update request {
+                &Tmp-String-0 := "%{sql:SELECT username FROM radacct WHERE callingstationid = '%{Calling-Station-Id}' AND acctstoptime IS NULL AND username <> '%{User-Name}' LIMIT 1}"
+            }
+            if (&Tmp-String-0 && (&Tmp-String-0 != "")) {
+                update request {
+                    &Tmp-String-1 := "Duplicate MAC %{Calling-Station-Id} in use by %{Tmp-String-0}"
+                }
+                update request {
+                    &Module-Failure-Message := &Tmp-String-1
+                }
+                update reply {
+                    &Reply-Message := &Tmp-String-1
+                }
+                reject
+            }
+        }
+
+        # Store successful auth result in cache.
+        # Loaded only when cache profile is active.
+        -cache_store
+
+        sql
+
+        # Allocate an IP from radippool and write it into
+        # Framed-IP-Address in the Access-Accept reply.
+        # The loadgen reads this attribute and echoes it in
+        # every accounting packet so rlm_sqlippool can release
+        # the address when the Acct-Stop arrives.
+        sqlippool
+
+        # Log the allocation (Allocated IP / Existing IP / IP Allocation
+        # FAILED when the pool is exhausted) to radius.log and the event feed.
+        linelog_ippool {
+            fail = 1
+        }
+        event_feed_pool
+
+        event_feed_accept
+
+        Post-Auth-Type REJECT {
+            attr_filter.access_reject
+            # Write reject to radpostauth so v_connection_log shows "Login incorrect"
+            # alongside accepts. Also captures duplicate-MAC rejects (see the
+            # duplicate-MAC policy at the top of post-auth).
+            # High rejection rates in this table = possible brute-force in progress.
+            sql
+            event_feed_reject
+        }
+    }
+
+    # =========================================================
+    # Pre-Accounting
+    # Runs before the accounting section. acct_unique computes
+    # Acct-Unique-Session-Id from User-Name, Acct-Session-ID,
+    # NAS-IP-Address, and NAS-Port — used as the primary key in
+    # the radacct SQL queries. Without it, acctuniqueid is empty
+    # and all accounting INSERTs after the first fail the UNIQUE
+    # constraint on radacct.acctuniqueid.
+    # =========================================================
+    preacct {
+        acct_unique
+    }
+
+    # =========================================================
+    # Accounting
+    # =========================================================
+    accounting {
+        sql
+
+        # Handle IP pool lifecycle only when Framed-IP-Address is present.
+        # If the attribute is missing (pool exhausted at auth time — the
+        # Access-Accept contained no IP), sqlippool would try to match
+        # framedipaddress = '' against an inet column and fail with
+        # "invalid input syntax for type inet". The guard prevents that.
+        #   Acct-Start   → marks the IP as in-use
+        #   Acct-Interim → refreshes expiry_time
+        #   Acct-Stop    → clears the lease
+        if (&Framed-IP-Address) {
+            sqlippool
+            # Log the pool event (Released IP / Refreshed IP / Existing IP)
+            # to radius.log via the linelog_ippool module, interleaved with
+            # the core's Auth: lines, and to the event feed.
+            linelog_ippool {
+                fail = 1
+            }
+            event_feed_pool
+        }
+
+        event_feed_acct
+
+        # detail module omitted — disk I/O causes queue backlog under load
+        # which triggers duplicate-packet retransmits. Use sql/radacct for
+        # session history; use DEBUG=true for packet-level tracing.
+        -detail
+    }
+}
+

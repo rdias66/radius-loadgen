@@ -1,0 +1,16 @@
+.git
+.claude
+.env
+.env.*
+**/.env
+**/.env.*
+bin
+dist
+infra
+docs
+tmp
+**/*.pem
+**/*.key
+**/*.out
+**/*.test
+**/*.exe

@@ -1,0 +1,50 @@
+# =============================================================
+# mods-enabled/event_feed — structured RADIUS event feed
+#
+# Writes one JSON object per line to events/events.jsonl on the
+# radius-loadgen-events volume. A log reader can tail it. The file is
+# the buffer: FreeRADIUS only appends locally, so a slow or absent
+# reader never touches auth latency.
+#
+# Called only through the policies in policy.d/event_feed, which set
+# the Event-Feed-* control attributes (see dictionary) first.
+#
+# Schema v1:
+#   type   result
+#   auth   accept | reject         reason = Module-Failure-Message
+#   acct   start | stop            acct = {session_time_s, input_octets,
+#                                          output_octets, terminate_cause}
+#   pool   allocated | existing | released | exhausted
+# No interim events. No password ever appears in the feed.
+# =============================================================
+
+# JSON-escapes the user-controlled values: %{event_json_encode:&A &B}
+# expands to ["a","b"]. policy.d/event_feed splits the array with a
+# regex. linelog has no value escaping of its own.
+json event_json {
+    encode {
+        output_mode = array_of_values
+        value {
+            always_string = yes
+        }
+    }
+}
+
+# Request time (control:Event-Feed-Time) as RFC 3339 UTC, without
+# fraction or zone. The template appends ".<microseconds>Z".
+date event_ts {
+    format = "%Y-%m-%dT%H:%M:%S"
+    utc    = yes
+}
+
+linelog linelog_events {
+    filename    = ${logdir}/events/events.jsonl
+    permissions = 0640
+
+    # %{1} %{3} %{5} %{7} are the JSON-escaped, quoted user, mac, reason
+    # and session_id, captured by event_feed_emit just before this call.
+    # Event-Feed-Acct is an object or null. The remaining values are IPs,
+    # integers, enum names and config (server name, client shortname),
+    # which need no escaping.
+    format = "{\"v\":1,\"ts\":\"%{event_ts:&control:Event-Feed-Time}.%{lpad:&control:Event-Feed-Usec 6 0}Z\",\"server\":\"${event_server_name}\",\"type\":\"%{control:Event-Feed-Type}\",\"result\":\"%{control:Event-Feed-Result}\",\"reason\":%{5},\"user\":%{1},\"mac\":%{3},\"nas_ip\":\"%{NAS-IP-Address}\",\"nas_name\":\"%{client:shortname}\",\"nas_port\":\"%{NAS-Port}\",\"framed_ip\":\"%{%{reply:Framed-IP-Address}:-%{request:Framed-IP-Address}}\",\"session_id\":%{7},\"acct\":%{control:Event-Feed-Acct}}"
+}

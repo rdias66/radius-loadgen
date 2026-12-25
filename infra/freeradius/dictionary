@@ -1,0 +1,21 @@
+#
+#	dictionary — local attributes (loaded after the main dictionaries)
+#
+#	Internal attributes for the structured event feed
+#	(policy.d/event_feed, mods-enabled/event_feed). Numbers
+#	3000-4000 never go into a RADIUS packet.
+#
+#	Event-Feed-Type / -Result select the event. -User, -Mac,
+#	-Reason and -Session-Id hold raw values for JSON escaping;
+#	-Acct holds a ready-made JSON object or null.
+#
+
+ATTRIBUTE	Event-Feed-Type		3100	string
+ATTRIBUTE	Event-Feed-Result	3101	string
+ATTRIBUTE	Event-Feed-User		3102	string
+ATTRIBUTE	Event-Feed-Mac		3103	string
+ATTRIBUTE	Event-Feed-Reason	3104	string
+ATTRIBUTE	Event-Feed-Session-Id	3105	string
+ATTRIBUTE	Event-Feed-Acct		3106	string
+ATTRIBUTE	Event-Feed-Usec		3107	string
+ATTRIBUTE	Event-Feed-Time		3108	date

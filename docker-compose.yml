@@ -1,0 +1,467 @@
+# =============================================================
+# docker-compose.yml — radius-loadgen unified stack
+# FreeRADIUS 3.2.7 + PostgreSQL 16 + pgBouncer + loadgen
+#
+# Works on Windows (Docker Desktop), macOS, and Linux.
+# Uses standard bridge port bindings — no mode: host required.
+#
+# ─── Profiles ─────────────────────────────────────────────────
+#   (none)    FreeRADIUS + PostgreSQL + pgBouncer   always on
+#   cache     + Redis, not used by FreeRADIUS yet     optional
+#   ha        + second PostgreSQL, not replicating    optional
+#   testing   + radtest-tool container              recommended for dev
+#   loadgen   + user seeder and load generator API  load testing
+#
+# ─── Quick start ──────────────────────────────────────────────
+#   cp .env.example .env          # fill in secrets
+#   docker compose up -d          # base stack
+#
+#   docker compose --profile testing up -d
+#   docker compose --profile loadgen up -d
+#   docker compose --profile cache --profile testing up -d
+#
+# ─── Load generator ───────────────────────────────────────────
+# Works with or without a .env file:
+#   docker compose --profile loadgen up -d --build
+# seeds the load-test users and serves the REST API on
+# http://127.0.0.1:8080 (API_PORT). The API has no authentication,
+# so the port is published on loopback only. Check it with:
+#   sh infra/scripts/tests/api-smoke.sh
+#
+# The CLI is in the same image:
+#   docker compose --profile loadgen run --rm --entrypoint loadgen api --duration 60s
+#
+# Or run it outside Docker against the local stack:
+#   go run ./cmd/loadgen \
+#     --seed-dsn "postgres://radius:localpass@localhost:5432/radius?sslmode=disable"
+#
+# ─── Image versions ───────────────────────────────────────────
+#   freeradius/freeradius-server:3.2.7
+#   postgres:16-alpine
+#   edoburu/pgbouncer:v1.26.2-p0
+#   redis:7.4-alpine
+#   alpine:3.21
+# =============================================================
+
+services:
+  # ─────────────────────────────────────────────────────────────
+  # FreeRADIUS
+  # ─────────────────────────────────────────────────────────────
+  freeradius:
+    image: freeradius/freeradius-server:3.2.7
+    container_name: radius-freeradius
+    restart: unless-stopped
+
+    # Wrapper entrypoint copies the config into the container and fixes its
+    # permissions there. The repo files are mounted read-only and are never
+    # chowned or chmodded, on any host OS. Windows Docker Desktop presents
+    # bind mounts as 777, which FreeRADIUS refuses, so the mounted files are
+    # not used in place. It runs through sh so that a lost executable bit (a
+    # commit made on Windows) does not stop the container.
+    entrypoint: ["sh", "/local-entrypoint.sh"]
+
+    ports:
+      - "${RADIUS_AUTH_PORT:-1812}:1812/udp"
+      - "${RADIUS_ACCT_PORT:-1813}:1813/udp"
+
+    volumes:
+      - ./infra/scripts/entrypoint-local.sh:/local-entrypoint.sh:ro
+      - ./infra/freeradius:/opt/radius-config:ro
+      # radius.log + events.jsonl — the RADIUS event output.
+      - freeradius_events:/var/log/freeradius/events
+
+    environment:
+      TZ: ${TZ:-UTC}
+      # Set DEBUG=true in .env to run radiusd -X (verbose pipeline trace).
+      DEBUG: ${DEBUG:-false}
+
+      DB_HOST: pgbouncer
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB:-radius}
+      DB_USER: ${POSTGRES_USER:-radius}
+      DB_PASS: ${POSTGRES_PASSWORD:-localpass}
+
+      REDIS_HOST: redis
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-localredis}
+      RADIUS_CACHE_TTL: ${RADIUS_CACHE_TTL:-300}
+
+      RADIUS_WORKERS: ${RADIUS_WORKERS:-4}
+      RADIUS_SECRET: ${RADIUS_SECRET:-localtesting123}
+      RADIUS_HEALTH_SECRET: ${RADIUS_HEALTH_SECRET:-CHANGE_ME_health_secret}
+      RADIUS_NET_SUBNET: ${RADIUS_NET_SUBNET:-172.29.0.0/16}
+      RADIUS_SERVER_NAME: ${RADIUS_SERVER_NAME:-freeradius-1}
+
+    networks:
+      - radius_net
+
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+
+    healthcheck:
+      test:
+        - CMD
+        - radtest
+        - healthcheck
+        - ${RADIUS_HEALTH_SECRET:-CHANGE_ME_health_secret}
+        - "127.0.0.1"
+        - "0"
+        - ${RADIUS_HEALTH_SECRET:-CHANGE_ME_health_secret}
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  # ─────────────────────────────────────────────────────────────
+  # PostgreSQL primary
+  #
+  # Exposed on localhost:5432 so you can connect directly with
+  # psql, DBeaver, or the loadgen's --seed-dsn flag.
+  #
+  # First-start: Docker runs docker-entrypoint-initdb.d/ files in
+  # alphabetical order. init.sql creates tables, seed.sh inserts
+  # the healthcheck user, seed-ippool.sh populates radippool.
+  # Wipe the volume to re-run: docker compose down -v
+  # ─────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: radius-postgres
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-radius}
+      POSTGRES_USER: ${POSTGRES_USER:-radius}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localpass}
+      PGDATA: /var/lib/postgresql/data/pgdata
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      RADIUS_HEALTH_SECRET: ${RADIUS_HEALTH_SECRET:-CHANGE_ME_health_secret}
+      IPPOOL_PRESET: ${IPPOOL_PRESET:-private}
+      IPPOOL_NAME:   ${IPPOOL_NAME:-local}
+      IPPOOL_START:  ${IPPOOL_START:-}
+      IPPOOL_END:    ${IPPOOL_END:-}
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./infra/postgres/seed.sh:/docker-entrypoint-initdb.d/02-seed.sh:ro
+      - ./infra/postgres/seed-ippool.sh:/docker-entrypoint-initdb.d/03-seed-ippool.sh:ro
+
+    ports:
+      - "${POSTGRES_LOCAL_PORT:-5432}:5432"
+
+    networks:
+      - radius_net
+
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-radius} -d ${POSTGRES_DB:-radius}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+    command: >
+      postgres
+        -c max_connections=${PG_MAX_CONNECTIONS:-50}
+        -c shared_buffers=${PG_SHARED_BUFFERS:-128MB}
+        -c work_mem=${PG_WORK_MEM:-4MB}
+        -c effective_cache_size=${PG_EFFECTIVE_CACHE:-512MB}
+        -c wal_level=replica
+        -c max_wal_senders=3
+        -c wal_keep_size=64
+        -c log_connections=on
+        -c log_disconnections=on
+        -c log_min_duration_statement=500
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  # ─────────────────────────────────────────────────────────────
+  # pgBouncer — connection pooler
+  # pool_mode must stay "transaction" — session mode holds a
+  # connection for the entire worker lifetime, defeating the pooler.
+  # ─────────────────────────────────────────────────────────────
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.2-p0
+    container_name: radius-pgbouncer
+    restart: unless-stopped
+
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB:-radius}
+      DB_USER: ${POSTGRES_USER:-radius}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-localpass}
+      POOL_MODE: ${PGBOUNCER_POOL_MODE:-transaction}
+      MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-100}
+      DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-5}
+      MIN_POOL_SIZE: ${PGBOUNCER_MIN_POOL_SIZE:-1}
+      RESERVE_POOL_SIZE: ${PGBOUNCER_RESERVE_POOL_SIZE:-2}
+      SERVER_IDLE_TIMEOUT: 600
+      CLIENT_IDLE_TIMEOUT: 0
+      AUTH_TYPE: scram-sha-256
+
+    networks:
+      - radius_net
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -h localhost -p 5432 -U ${POSTGRES_USER:-radius}",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  # ─────────────────────────────────────────────────────────────
+  # Redis — auth result cache (profile: cache)
+  # No disk persistence — a restart clears the cache.
+  # FreeRADIUS falls back to Postgres automatically.
+  # ─────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7.4-alpine
+    container_name: radius-redis
+    profiles: [cache]
+    restart: unless-stopped
+
+    command: >
+      redis-server
+        --requirepass ${REDIS_PASSWORD:-localredis}
+        --maxmemory ${REDIS_MAXMEMORY:-64mb}
+        --maxmemory-policy allkeys-lru
+        --save ""
+        --appendonly no
+        --protected-mode yes
+
+    networks:
+      - radius_net
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-localredis}", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ─────────────────────────────────────────────────────────────
+  # PostgreSQL read-replica (profile: ha)
+  # Streams WAL from primary. HAProxy omitted locally — with one
+  # FreeRADIUS replica there is nothing to balance.
+  # Exposed on localhost:5433 for direct query access.
+  # ─────────────────────────────────────────────────────────────
+  postgres-replica:
+    image: postgres:16-alpine
+    container_name: radius-postgres-replica
+    profiles: [ha]
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-radius}
+      POSTGRES_USER: ${POSTGRES_USER:-radius}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localpass}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-localpass}
+      PGDATA: /var/lib/postgresql/data/pgdata
+
+    volumes:
+      - postgres_replica_data:/var/lib/postgresql/data
+      - ./infra/postgres/replica-init.sh:/docker-entrypoint-initdb.d/00-replica.sh:ro
+
+    ports:
+      - "${POSTGRES_REPLICA_LOCAL_PORT:-5433}:5432"
+
+    networks:
+      - radius_net
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-radius}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  # ─────────────────────────────────────────────────────────────
+  # radtest-tool — interactive testing container (profile: testing)
+  # Provides: radtest, radclient, curl, jq, bc
+  # Usage:
+  #   docker compose --profile testing exec radtest-tool sh
+  #   radtest testuser testpass freeradius 0 $RADIUS_SECRET
+  #   sh /tests/smoke.sh
+  # ─────────────────────────────────────────────────────────────
+  radtest-tool:
+    image: alpine:3.21
+    container_name: radtest-tool
+    profiles: [testing]
+
+    entrypoint: >
+      sh -c '
+        apk add --no-cache freeradius-utils curl jq bc 2>/dev/null;
+        echo "";
+        echo "  radtest-tool ready";
+        echo "  radtest testuser testpass freeradius 0 $$RADIUS_SECRET";
+        echo "  sh /tests/smoke.sh";
+        echo "";
+        sleep infinity
+      '
+
+    environment:
+      RADIUS_HOST: ${RADIUS_TEST_HOST:-freeradius}
+      RADIUS_AUTH_PORT: ${RADIUS_AUTH_PORT:-1812}
+      RADIUS_ACCT_PORT: ${RADIUS_ACCT_PORT:-1813}
+      RADIUS_SECRET: ${RADIUS_SECRET:-localtesting123}
+
+    volumes:
+      - ./infra/scripts/tests:/tests:ro
+      # Read-only, as a log reader would mount it. Used by /tests/events.sh.
+      - freeradius_events:/events:ro
+
+    networks:
+      - radius_net
+
+    depends_on:
+      freeradius:
+        condition: service_healthy
+
+  # ─────────────────────────────────────────────────────────────
+  # seed and api (profile: loadgen)
+  #
+  # Both run the image built from the Dockerfile at the repo root.
+  # They connect to postgres directly: lib/pq does not work
+  # reliably through a transaction-mode pooler. Credentials go in
+  # PG* variables so that no character in a password can break the
+  # connection URL.
+  # ─────────────────────────────────────────────────────────────
+  seed:
+    build: &loadgen-build
+      context: .
+      dockerfile: Dockerfile
+    container_name: radius-seed
+    profiles: [loadgen]
+    restart: "no"
+
+    entrypoint: ["seed"]
+    command: ["--count", "1000"]
+
+    environment: &loadgen-db
+      SEED_DSN: postgres://postgres:5432/?sslmode=disable
+      PGUSER: ${POSTGRES_USER:-radius}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-localpass}
+      PGDATABASE: ${POSTGRES_DB:-radius}
+
+    networks:
+      - radius_net
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  api:
+    build: *loadgen-build
+    container_name: radius-api
+    profiles: [loadgen]
+    restart: unless-stopped
+    # On SIGTERM the API sends a Stop for every open session before it exits.
+    # Measured drains ran at 580 to 1100 Stops/s, so a full default pool (about
+    # 32000 sessions) needs up to a minute. 2m is twice that.
+    stop_grace_period: 2m
+
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+
+    environment:
+      <<: *loadgen-db
+      RADIUS_HOST: freeradius
+      RADIUS_SECRET: ${RADIUS_SECRET:-localtesting123}
+
+    networks:
+      - radius_net
+
+    depends_on:
+      freeradius:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+# ─────────────────────────────────────────────────────────────
+# Networks
+# radius_net_local — distinct from any production stack running
+# on the same machine. Subnet 172.29.0.0/16 avoids clashing with
+# a production 172.28.0.0/16 network.
+# ─────────────────────────────────────────────────────────────
+networks:
+  radius_net:
+    name: radius_net_local
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${RADIUS_NET_SUBNET:-172.29.0.0/16}
+
+# ─────────────────────────────────────────────────────────────
+# Volumes — _local suffix avoids collisions with production data
+# ─────────────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+    name: radius_postgres_data_local
+  postgres_replica_data:
+    name: radius_postgres_replica_data_local
+  # FreeRADIUS event output (radius.log + events.jsonl). The fixed name
+  # lets another compose project mount it as an external volume.
+  freeradius_events:
+    name: radius-loadgen-events

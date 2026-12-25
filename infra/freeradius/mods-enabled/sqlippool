@@ -1,0 +1,69 @@
+# =============================================================
+# mods-enabled/sqlippool — IP pool management via rlm_sqlippool
+#
+# This module allocates Framed-IP-Address from the radippool
+# table in post-auth and releases it when an Acct-Stop arrives
+# in the accounting section.
+#
+# FreeRADIUS 3.2.7 rlm_sqlippool logs "Allocated IP X.X.X.X" on
+# allocation and sets the messages {} below for every pool operation;
+# linelog_ippool writes them to radius.log. Verify via radippool table:
+#   SELECT COUNT(*) FROM radippool WHERE expiry_time > now();
+#
+# REQUIRES:
+#   - radippool table seeded in PostgreSQL (init.sql + seed-ippool.sh)
+#   - Pool-Name := "local" set in authorize section of sites-enabled/default
+#
+# pool_key = Calling-Station-Id (MAC address)
+#   The default pool_key is NAS-Port, which the load generator does
+#   not include in Accounting-Request packets (only in Access-Request).
+#   Calling-Station-Id is sent in both auth and accounting packets,
+#   making it a reliable key for matching allocate → start → stop.
+# =============================================================
+sqlippool {
+    sql_module_instance = "sql"
+
+    # MUST override the image default (mysql). FreeRADIUS uses this to
+    # build the path: ${modconfdir}/sql/ippool/postgresql/queries.conf
+    dialect = "postgresql"
+
+    # Name of the RADIUS control attribute that holds the pool name.
+    # The authorize section sets control:Pool-Name := "local" so the
+    # queries can find rows WHERE pool_name = 'local'.
+    pool_name = "Pool-Name"
+
+    ippool_table = "radippool"
+
+    # How long (seconds) an allocated IP stays reserved.
+    # 120s is intentionally short for test environments — IPs recycle
+    # within two minutes, preventing pool exhaustion under random MACs.
+    # For production-like tests, increase to 3600 (1 hour).
+    lease_duration = 120
+
+    # Key used to identify a session for sticky re-allocation and release.
+    # Must be present in both Access-Request and Accounting-Request.
+    # NAS-Port (the image default) is NOT sent in accounting packets by
+    # the load generator, so Calling-Station-Id is used instead.
+    pool_key = "%{Calling-Station-Id}"
+
+    # Attribute to write the assigned IP into (reply on post-auth;
+    # request on accounting, so stop_clear can find the address).
+    attribute_name = Framed-IP-Address
+
+    # These messages are written to control:Module-Success-Message on every
+    # pool operation. The linelog_ippool module reads that attribute and writes
+    # it to radius.log, producing the "Info: Released IP / Allocated IP" lines
+    # visible in production subscriber management systems.
+    # Without this block the attribute is never set and linelog has nothing to log.
+    # policy.d/event_feed classifies pool events by these prefixes ("Allocated IP ",
+    # "Existing IP", "Released IP ", "IP Allocation FAILED "): keep them stable.
+    messages {
+        success = "Allocated IP %{reply:${..attribute_name}} from %{control:${..pool_name}} (did %{Called-Station-Id} cli %{Calling-Station-Id} port %{NAS-Port} user %{User-Name})"
+        failed  = "IP Allocation FAILED from %{control:${..pool_name}} (did %{Called-Station-Id} cli %{Calling-Station-Id} port %{NAS-Port} user %{User-Name})"
+        exists  = "Existing IP: %{reply:${..attribute_name}} (did %{Called-Station-Id} cli %{Calling-Station-Id} port %{NAS-Port} user %{User-Name})"
+        clear   = "Released IP %{request:${..attribute_name}} (did %{Called-Station-Id} cli %{Calling-Station-Id} user %{User-Name})"
+        updated = "Refreshed IP %{request:${..attribute_name}} (did %{Called-Station-Id} cli %{Calling-Station-Id} port %{NAS-Port} user %{User-Name})"
+    }
+
+    $INCLUDE ${modconfdir}/sql/ippool/postgresql/queries.conf
+}

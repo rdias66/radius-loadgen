@@ -1,0 +1,35 @@
+# =============================================================
+# mods-enabled/linelog — IP pool event log stream
+#
+# Reads control:Module-Success-Message set by rlm_sqlippool after
+# each pool operation (allocate, release, refresh) and writes it
+# to radius.log, interleaved with the daemon's Auth: lines.
+#
+# This produces the unified log stream seen in production
+# subscriber management systems:
+#
+#   Mon May 11 13:49:33 2026 : Auth: (155591) Login OK: [user@isp]
+#   2026-05-11 13:49:24 : Info: Released IP 100.64.6.252 (did cli 18:0d:... user user@isp)
+#
+# The reference mechanism uses Module-Success-Message[#] (count of
+# instances) as a switch: 0 = attribute not set → suppress; 1 = set
+# → write the formatted line. This avoids blank lines when linelog
+# is called for packets where sqlippool did not run.
+#
+# %S expands to the current timestamp in "YYYY-mm-dd HH:MM:SS" format,
+# matching the ISO-8601 prefix used by the linelog lines in production.
+# =============================================================
+linelog linelog_ippool {
+    # Same file as the core log (radiusd.conf log { file }).
+    filename  = ${logdir}/events/radius.log
+    # Match the mode the core creates radius.log with; the 0600 default
+    # makes linelog warn on every write.
+    permissions = 0640
+
+    format    = ""
+
+    reference = "%{%{control:Module-Success-Message[#]}:-0}"
+
+    0 = ""
+    1 = "%S : Info: %{control:Module-Success-Message}"
+}
