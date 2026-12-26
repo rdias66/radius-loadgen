@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS radippool (
 CREATE INDEX IF NOT EXISTS radippool_poolname_expire  ON radippool (pool_name, expiry_time);
 CREATE INDEX IF NOT EXISTS radippool_framedipaddress  ON radippool (framedipaddress);
 CREATE INDEX IF NOT EXISTS radippool_nasipaddress     ON radippool (nasipaddress);
+-- Covers the lookups FreeRADIUS makes on every login and accounting start.
+CREATE INDEX IF NOT EXISTS radippool_poolkey_nasipaddress ON radippool (pool_key, nasipaddress);
 CREATE INDEX IF NOT EXISTS radippool_callingstationid ON radippool (callingstationid);
 
 -- expiry_time = epoch means immediately available for allocation.
