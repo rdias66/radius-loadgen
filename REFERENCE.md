@@ -166,7 +166,7 @@ first run every field is `0`.
 ### GET /api/logs
 
 Events recorded by FreeRADIUS in PostgreSQL, newest first. They remain across
-runs.
+runs. An API started with `--users-file` has no database and answers `501`.
 
 | query parameter | meaning |
 |-----------------|---------|
@@ -237,7 +237,8 @@ Logs go to standard error and the report to standard output. Without
 | `--port` | `1812` | authentication port |
 | `--acct-port` | `1813` | accounting port |
 | `--secret` | `$RADIUS_SECRET`, else `localtesting123` | shared secret |
-| `--seed-dsn` | `$SEED_DSN` | PostgreSQL DSN to load the users from; required |
+| `--seed-dsn` | `$SEED_DSN` | PostgreSQL DSN to load the users from |
+| `--users-file` | none | CSV file with the users, instead of a database; see [Users file](#users-file) |
 | `--workers` | `10` | concurrent send loops |
 | `--rps` | `100` | target requests per second, all workers together |
 | `--duration` | `0` | run time; `0` runs until interrupted |
@@ -264,7 +265,8 @@ always that of the machine running the tool.
 | `--port` | `1812` | authentication port |
 | `--acct-port` | `1813` | accounting port |
 | `--secret` | `$RADIUS_SECRET`, else `localtesting123` | shared secret |
-| `--seed-dsn` | `$SEED_DSN` | PostgreSQL DSN for users and event logs; required |
+| `--seed-dsn` | `$SEED_DSN` | PostgreSQL DSN for users and event logs |
+| `--users-file` | none | CSV file with the users, instead of a database; see [Users file](#users-file) |
 | `--nas-pool` | `127.0.0.1` | comma-separated values for `NAS-IP-Address`, used in turn |
 | `--log-level` | `info` | `debug`, `info`, `warn` or `error` |
 | `--log-format` | `text` | `text` or `json` |
@@ -283,6 +285,22 @@ flags.
 | `--dry-run` | `false` | print the SQL and exit |
 
 Running `seed` again does not duplicate users.
+
+### Users file
+
+`loadgen` and `api` need test users. They read them from a PostgreSQL `radcheck`
+table or, with `--users-file`, from a CSV file with one `username,password` per
+line:
+
+```
+alice,secret1
+bob,"a password, with a comma"
+```
+
+- Spaces are part of the value. A first line `username,password` is skipped.
+- The passwords are in clear text, so keep the file private.
+- `--users-file` replaces `SEED_DSN`. Giving both `--users-file` and
+  `--seed-dsn` is an error.
 
 ## Running without Docker
 
@@ -306,9 +324,10 @@ go run ./cmd/seed --count 50 --dry-run
 
 Port 8081 is used because the stack's own API holds 8080.
 
-Against another RADIUS server, the tools still read users from a PostgreSQL
-`radcheck` table (`Cleartext-Password` rows), send PAP only, and open an
-accounting session only when `Access-Accept` carries `Framed-IP-Address`.
+Against another RADIUS server, use a [users file](#users-file) or a PostgreSQL
+`radcheck` table with `Cleartext-Password` rows. The tools send PAP only, and
+open an accounting session only when `Access-Accept` carries
+`Framed-IP-Address`.
 
 ## Environment variables
 
@@ -318,7 +337,7 @@ Read by the Go tools:
 |----------|---------|---------|
 | `RADIUS_HOST` | `loadgen`, `api` | default for `--host` |
 | `RADIUS_SECRET` | `loadgen`, `api` | default for `--secret` |
-| `SEED_DSN` | all three | default for `--seed-dsn` and `--dsn` |
+| `SEED_DSN` | all three | default for `--seed-dsn` and `--dsn`; ignored with `--users-file` |
 
 Read by Docker Compose, from the shell or a `.env` file. The stack starts
 without one. To change a value, copy the example and edit it:

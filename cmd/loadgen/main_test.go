@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/rdias66/radius-loadgen/internal/metrics"
+	"github.com/rdias66/radius-loadgen/internal/radiusflags"
 )
 
 func TestPrintReportShowsSkipped(t *testing.T) {
@@ -41,7 +42,7 @@ func TestPrintReportShowsLatency(t *testing.T) {
 }
 
 func TestValidateConfigLoadSettings(t *testing.T) {
-	valid := loadgenConfig{host: "h", secret: "s", seedDSN: "d", workers: 1, rps: 1, maxInFlight: 1}
+	valid := loadgenConfig{host: "h", secret: "s", users: radiusflags.UserSource{DSN: "d"}, workers: 1, rps: 1, maxInFlight: 1}
 	tests := []struct {
 		name    string
 		change  func(*loadgenConfig)

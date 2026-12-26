@@ -12,13 +12,13 @@ import (
 	loadgenerr "github.com/rdias66/radius-loadgen/internal/errors"
 )
 
-// User represents a subscriber credential pair loaded from the PostgreSQL
-// radcheck table at startup.
+// User represents a subscriber credential pair loaded at startup from a CSV
+// file or the PostgreSQL radcheck table.
 type User struct {
-	// Username is the PPPoE login name stored in radcheck.username.
+	// Username is the PPPoE login name.
 	Username string
-	// Password is the cleartext password stored in radcheck with
-	// Attribute = "Cleartext-Password".
+	// Password is the cleartext password. In radcheck it is the row with
+	// attribute "Cleartext-Password".
 	Password string
 }
 

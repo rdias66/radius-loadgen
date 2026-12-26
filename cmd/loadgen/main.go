@@ -8,7 +8,11 @@
 //	loadgen --host freeradius --secret localtesting123 --seed-dsn "postgres://..." --workers 20 --rps 500
 //	loadgen --host freeradius --duration 60s --ramp 10s --nas-pool "10.0.0.1,10.0.0.2"
 //
-// The SEED_DSN environment variable is used when --seed-dsn is not supplied.
+//	loadgen --host radius.example.net --users-file users.csv --rps 50 --duration 60s
+//
+// Users come from a CSV file (--users-file) or from a PostgreSQL radcheck table.
+// The SEED_DSN environment variable is used when neither --seed-dsn nor
+// --users-file is supplied.
 package main
 
 import (
@@ -52,7 +56,7 @@ type loadgenConfig struct {
 	sessionDuration time.Duration
 	maxInFlight     int
 
-	seedDSN string
+	users   radiusflags.UserSource
 	nasPool string // comma-separated IPs, parsed in run()
 
 	badAuthRate       float64
@@ -113,7 +117,7 @@ func parseFlags() loadgenConfig {
 	flag.IntVar(&cfg.maxInFlight, "max-in-flight", worker.DefaultMaxInFlight,
 		"maximum Access-Requests awaiting a reply; requests due above it are skipped; 0 means 1000")
 
-	radiusflags.RegisterSeedDSN(flag.CommandLine, "seed-dsn", &cfg.seedDSN, os.Getenv)
+	cfg.users.Register(flag.CommandLine, os.Getenv)
 	flag.StringVar(&cfg.nasPool, "nas-pool", "127.0.0.1",
 		"comma-separated NAS IP addresses cycled across requests to simulate many NAS devices")
 
@@ -150,25 +154,9 @@ func run(ctx context.Context, cfg loadgenConfig, log *slog.Logger) error {
 		return fmt.Errorf("nas pool: %w", err)
 	}
 
-	// Load subscriber credentials from Postgres.
-	log.Info("connecting to postgres", "host", dsnHost(cfg.seedDSN))
-	db, err := sql.Open("postgres", cfg.seedDSN)
+	users, err := loadUsers(ctx, cfg.users, log)
 	if err != nil {
-		return fmt.Errorf("open db: %w", err)
-	}
-	defer db.Close() //nolint:errcheck
-
-	pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer pingCancel()
-	if err := db.PingContext(pingCtx); err != nil {
-		return fmt.Errorf("ping postgres: %w", err)
-	}
-
-	loadCtx, loadCancel := context.WithTimeout(ctx, 30*time.Second)
-	defer loadCancel()
-	users, err := pool.LoadUsersFromDB(loadCtx, db)
-	if err != nil {
-		return fmt.Errorf("load users: %w", err)
+		return err
 	}
 	userPool, err := pool.NewRoundRobinUserPool(users)
 	if err != nil {
@@ -237,6 +225,38 @@ func run(ctx context.Context, cfg loadgenConfig, log *slog.Logger) error {
 	return nil
 }
 
+func loadUsers(ctx context.Context, source radiusflags.UserSource, log *slog.Logger) ([]pool.User, error) {
+	if source.File != "" {
+		log.Info("reading users", "file", source.File)
+		users, err := pool.LoadUsersFromFile(source.File)
+		if err != nil {
+			return nil, fmt.Errorf("load users: %w", err)
+		}
+		return users, nil
+	}
+
+	log.Info("connecting to postgres", "host", dsnHost(source.DSN))
+	db, err := sql.Open("postgres", source.DSN)
+	if err != nil {
+		return nil, fmt.Errorf("open db: %w", err)
+	}
+	defer db.Close() //nolint:errcheck
+
+	pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer pingCancel()
+	if err := db.PingContext(pingCtx); err != nil {
+		return nil, fmt.Errorf("ping postgres: %w", err)
+	}
+
+	loadCtx, loadCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer loadCancel()
+	users, err := pool.LoadUsersFromDB(loadCtx, db)
+	if err != nil {
+		return nil, fmt.Errorf("load users: %w", err)
+	}
+	return users, nil
+}
+
 func validateConfig(cfg loadgenConfig) error {
 	switch {
 	case cfg.host == "":
@@ -263,8 +283,9 @@ func validateConfig(cfg loadgenConfig) error {
 		return fmt.Errorf("config session-duration: must not be negative")
 	case cfg.maxInFlight < 0:
 		return fmt.Errorf("config max-in-flight: must not be negative")
-	case cfg.seedDSN == "":
-		return fmt.Errorf("config seed-dsn: must not be empty (set --seed-dsn or SEED_DSN)")
+	}
+	if err := cfg.users.Validate(); err != nil {
+		return fmt.Errorf("config: %w", err)
 	}
 	return nil
 }

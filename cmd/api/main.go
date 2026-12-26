@@ -7,7 +7,11 @@
 //	api --host freeradius --secret localtesting123 \
 //	    --seed-dsn "postgres://..." --api-addr :8080
 //
-// The SEED_DSN environment variable is used when --seed-dsn is not supplied.
+//	api --host radius.example.net --users-file users.csv --api-addr 127.0.0.1:8080
+//
+// Users come from a CSV file (--users-file) or from a PostgreSQL radcheck table.
+// The SEED_DSN environment variable is used when neither --seed-dsn nor
+// --users-file is supplied. Without a database, GET /api/logs is not available.
 package main
 
 import (
@@ -48,7 +52,7 @@ type apiConfig struct {
 	acctPort int
 	secret   string
 
-	seedDSN string
+	users   radiusflags.UserSource
 	nasPool string // comma-separated IPs
 
 	logLevel  string
@@ -84,7 +88,7 @@ func parseFlags() apiConfig {
 	flag.IntVar(&cfg.acctPort, "acct-port", 1813,
 		"RADIUS accounting port")
 
-	radiusflags.RegisterSeedDSN(flag.CommandLine, "seed-dsn", &cfg.seedDSN, os.Getenv)
+	cfg.users.Register(flag.CommandLine, os.Getenv)
 	flag.StringVar(&cfg.nasPool, "nas-pool", "127.0.0.1",
 		"comma-separated NAS IP addresses cycled across requests")
 
@@ -105,8 +109,8 @@ func run(ctx context.Context, cfg apiConfig, log *slog.Logger) error {
 	if cfg.secret == "" {
 		return fmt.Errorf("config: secret must not be empty")
 	}
-	if cfg.seedDSN == "" {
-		return fmt.Errorf("config: seed-dsn must not be empty (set --seed-dsn or SEED_DSN)")
+	if err := cfg.users.Validate(); err != nil {
+		return fmt.Errorf("config: %w", err)
 	}
 
 	// Parse NAS pool.
@@ -119,25 +123,32 @@ func run(ctx context.Context, cfg apiConfig, log *slog.Logger) error {
 		return fmt.Errorf("nas pool: %w", err)
 	}
 
-	// Connect to PostgreSQL — kept open for the lifetime of the server so that
-	// /api/logs can query v_connection_log at any time.
-	log.Info("connecting to postgres", "host", dsnHost(cfg.seedDSN))
-	db, err := sql.Open("postgres", cfg.seedDSN)
-	if err != nil {
-		return fmt.Errorf("open db: %w", err)
-	}
-	defer db.Close() //nolint:errcheck
+	// Load the users once at startup; they are reused across Start/Stop cycles.
+	var db *sql.DB
+	var users []pool.User
+	if cfg.users.File != "" {
+		log.Info("reading users; event logs are off without a database", "file", cfg.users.File)
+		users, err = pool.LoadUsersFromFile(cfg.users.File)
+	} else {
+		// The database stays open for the lifetime of the server so that
+		// /api/logs can query v_connection_log at any time.
+		log.Info("connecting to postgres", "host", dsnHost(cfg.users.DSN))
+		db, err = sql.Open("postgres", cfg.users.DSN)
+		if err != nil {
+			return fmt.Errorf("open db: %w", err)
+		}
+		defer db.Close() //nolint:errcheck
 
-	pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer pingCancel()
-	if err := db.PingContext(pingCtx); err != nil {
-		return fmt.Errorf("ping postgres: %w", err)
-	}
+		pingCtx, pingCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer pingCancel()
+		if err := db.PingContext(pingCtx); err != nil {
+			return fmt.Errorf("ping postgres: %w", err)
+		}
 
-	// Load user pool once at startup; reused across Start/Stop cycles.
-	loadCtx, loadCancel := context.WithTimeout(ctx, 30*time.Second)
-	defer loadCancel()
-	users, err := pool.LoadUsersFromDB(loadCtx, db)
+		loadCtx, loadCancel := context.WithTimeout(ctx, 30*time.Second)
+		defer loadCancel()
+		users, err = pool.LoadUsersFromDB(loadCtx, db)
+	}
 	if err != nil {
 		return fmt.Errorf("load users: %w", err)
 	}
@@ -209,7 +220,7 @@ func (s *server) serve(ctx context.Context, httpSrv *http.Server, ln net.Listene
 // server holds the shared dependencies for all HTTP handlers.
 type server struct {
 	eng *engine.Engine
-	db  *sql.DB
+	db  *sql.DB // nil when the users come from a file
 	log *slog.Logger
 }
 
@@ -486,7 +497,14 @@ func (s *server) handleMetricsSnapshot(w http.ResponseWriter, _ *http.Request) {
 //	limit    — max rows to return (default 50, max 1000)
 //	username — filter by exact username
 //	event    — filter by event type ("Login OK", "Login incorrect", etc.)
+//
+// Without a database it answers 501.
 func (s *server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	if s.db == nil {
+		writeError(w, http.StatusNotImplemented, "event logs need a database; the server was started with --users-file")
+		return
+	}
+
 	q := r.URL.Query()
 
 	limit := 50
