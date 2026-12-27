@@ -50,3 +50,6 @@ postgres_replica_data/
 *.crt
 *.p12
 *.pfx
+
+# Test users for --users-file, with clear text passwords
+users.csv
