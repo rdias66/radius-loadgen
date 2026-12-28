@@ -1,5 +1,7 @@
 # radius-loadgen
 
+[![CI](https://github.com/rdias66/radius-loadgen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rdias66/radius-loadgen/actions/workflows/ci.yml)
+
 A load generator for RADIUS servers, written in Go. It plays the part of an ISP's
 access devices (NAS): it logs subscribers in, opens accounting sessions and
 closes them, at a request rate you choose.
@@ -8,6 +10,13 @@ Use it to find out how a RADIUS server and its database behave under load before
 real subscribers depend on them. A single test packet shows that a login works.
 It does not show what happens at 100 logins per second, when the IP pool fills
 and accounting writes queue up.
+
+It is for:
+
+- **ISP network teams** who want to know what their RADIUS server can take.
+- **DevOps engineers** who size and tune FreeRADIUS and its database.
+- **Go developers** who want a working RADIUS client and load generator to read
+  or adapt.
 
 The repository includes a Docker stack to test against: FreeRADIUS, PostgreSQL
 and pgBouncer, with the load generator behind a REST API.
@@ -83,6 +92,74 @@ The stack is for a test machine only. It has default passwords and a default
 shared secret, and it publishes RADIUS (1812, 1813/udp) and PostgreSQL (5432)
 on all network interfaces. The API has no authentication and listens on
 127.0.0.1 only.
+
+## Install
+
+The Quick Start builds everything in Docker. To run the tools on their own,
+download the archive for your system from the
+[releases page](https://github.com/rdias66/radius-loadgen/releases). It holds
+`loadgen`, `api` and `seed` for Linux, Windows or macOS, and needs nothing else
+installed.
+
+With Go 1.25.5 or later you can install the command line tool instead:
+
+```bash
+go install github.com/rdias66/radius-loadgen/cmd/loadgen@latest
+```
+
+macOS blocks downloaded programs that are not signed, and these are not. To
+allow them, run `xattr -d com.apple.quarantine loadgen api seed` in the
+extracted folder.
+
+## Test your own RADIUS server
+
+> [!WARNING]
+> Run this only against servers you own or have permission to test. It can make
+> a server stop answering real subscribers, and it writes login and accounting
+> records to the server's database. Use a test server, not production.
+
+The server needs:
+
+- **A client entry** for the address of the machine that runs `loadgen`, with a
+  shared secret. In FreeRADIUS, in `clients.conf`:
+
+  ```
+  client loadgen {
+      ipaddr = 192.0.2.10
+      secret = use-your-own-secret
+  }
+  ```
+
+- **Test users** that can log in with PAP, the only method the tool sends.
+- **UDP ports 1812 and 1813** reachable from that machine. Use `--port` and
+  `--acct-port` for others.
+
+Put the test users in a file, one `username,password` per line:
+
+```
+testuser1,testpass1
+testuser2,testpass2
+```
+
+Then run it, starting low:
+
+```bash
+export RADIUS_SECRET='use-your-own-secret'
+loadgen --host radius.example.net --users-file users.csv \
+  --rps 10 --ramp 5s --duration 30s --log-level warn
+```
+
+From a downloaded archive, run `./loadgen` in the extracted folder. It prints a
+report when it ends. Leave out `--log-level warn` to see a line for every login.
+
+If every request is a `timeout`, check the client entry and the secret first:
+FreeRADIUS does not answer an unknown client or a wrong secret. Then raise
+`--rps` step by step. Watch the server's database as well as the report, because
+the report does not count accounting packets.
+
+Accounting is sent only when the server's `Access-Accept` carries a
+`Framed-IP-Address`. All flags are in
+[REFERENCE.md](REFERENCE.md#loadgen-flags).
 
 ## What it does
 
@@ -163,6 +240,11 @@ on top of it.
 
 [REFERENCE.md](REFERENCE.md) lists every API endpoint, CLI flag, environment
 variable and Compose profile, and how to run the tools without Docker.
+
+## Contributing
+
+Bug reports and small pull requests are welcome; see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
