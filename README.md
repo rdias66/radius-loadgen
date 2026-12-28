@@ -106,26 +106,27 @@ It prints a report when it ends; see a
 
 ## Sample report
 
-Three recorded runs at a target of 150 logins per second:
+Three recorded five-minute runs at a target of 250 logins per second:
 
 | run | actual logins/s | p50 ms | p95 ms | p99 ms | failed requests |
 |-----|-----------------|--------|--------|--------|-----------------|
-| 1 | 149.7 | 14.1 | 824 | 1200 | 0 |
-| 2 | 149.8 | 19.2 | 170 | 250 | 0 |
-| 3 | 150.0 | 15.9 | 130 | 190 | 0 |
+| 1 | 250.0 | 7.8 | 138 | 508 | 0 |
+| 2 | 250.0 | 10.9 | 348 | 1392 | 0 |
+| 3 | 250.0 | 8.1 | 138 | 648 | 0 |
 
 A login is one accepted `Access-Request` with its Accounting `Start` and, 30 s
 later, `Stop`. Latency covers answered `Access-Request`s only.
 
 ## Performance
 
-- **150 logins/s** was sustained in three of three 62 s runs. It did **not**
-  hold in a single 300 s run: all logins were answered, but accounting fell
-  behind.
-- **100 logins/s** held for 302 s in one run.
+- **250 logins/s** was sustained in three of three five-minute runs, and
+  accounting kept up. There is little margin at that rate: short stalls
+  showed in each run, and a 60 s search run at 250 failed.
+- **275 logins/s** failed three of three: accounting fell behind.
 - Hardware: AMD Ryzen 5 5500 (12 logical CPUs), 31.9 GiB RAM, Windows 11,
   Docker Desktop. The load generator and the server shared this one machine.
-- The limit was the database: the IP pool lookups.
+- The limit was the database: logins that arrive together wait to lock the same
+  free IP address.
 - The latency percentiles above are cumulative from the start of the run, so
   they include the 10 s ramp and the warm-up.
 
