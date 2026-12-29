@@ -2,6 +2,11 @@
 
 [![CI](https://github.com/rdias66/radius-loadgen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rdias66/radius-loadgen/actions/workflows/ci.yml)
 
+![A terminal runs loadgen for 10 seconds against the Docker stack and prints its report: every login accepted, with latency percentiles](docs/demo.gif)
+
+A real 10 s run at 100 logins per second. The actual rate is lower because it
+includes the 5 s ramp.
+
 A load generator for RADIUS servers, written in Go. It plays the part of an ISP's
 access devices (NAS): it logs subscribers in, opens accounting sessions and
 closes them, at a request rate you choose.

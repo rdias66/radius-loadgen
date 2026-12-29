@@ -4,7 +4,7 @@ Output docs/demo.gif
 Set Shell bash
 Set FontSize 20
 Set Width 1100
-Set Height 640
+Set Height 700
 Set Framerate 15
 Set Padding 24
 
