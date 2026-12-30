@@ -2,10 +2,12 @@
 
 [![CI](https://github.com/rdias66/radius-loadgen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rdias66/radius-loadgen/actions/workflows/ci.yml)
 
-![A terminal runs loadgen for 10 seconds against the Docker stack and prints its report: every login accepted, with latency percentiles](docs/demo.gif)
+![A split terminal: login and session events from FreeRADIUS scroll at the top while loadgen runs below, then loadgen prints its report](docs/demo.gif)
 
-A real 10 s run at 100 logins per second. The actual rate is lower because it
-includes the 5 s ramp.
+A real 10 s run with a target of 50 logins per second, shown in real time. The
+actual rate is lower because it includes the 2 s ramp. The events at the top come
+from the server's own log. About 5% of the logins are set to use a wrong password.
+FreeRADIUS holds each rejection for 1 s, which is why p99 is 1000 ms.
 
 A load generator for RADIUS servers, written in Go. It plays the part of an ISP's
 access devices (NAS): it logs subscribers in, opens accounting sessions and
@@ -97,6 +99,30 @@ The stack is for a test machine only. It has default passwords and a default
 shared secret, and it publishes RADIUS (1812, 1813/udp) and PostgreSQL (5432)
 on all network interfaces. The API has no authentication and listens on
 127.0.0.1 only.
+
+## Watch the events
+
+FreeRADIUS logs every login, rejection, and IP address it assigns or releases.
+Follow the log while a run is going:
+
+```bash
+docker compose exec freeradius tail -f /var/log/freeradius/events/radius.log
+```
+
+In Git Bash, run `export MSYS_NO_PATHCONV=1` first. Some lines from a run with
+wrong passwords:
+
+```
+Wed Dec 30 01:17:58 2026 : Auth: (3909) Login incorrect (pap: Cleartext password does not match "known good" password): [loaduser0427] (from client docker_internal port 4043274308 cli 4e:86:22:28:cc:9f)
+Wed Dec 30 01:17:59 2026 : Auth: (3962) Login OK: [loaduser0445] (from client docker_internal port 1895257016 cli de:11:71:27:e9:0a)
+2026-12-30 01:17:59 : Info: Released IP 10.100.5.70 (did  cli de:11:71:27:e9:0a user loaduser0445)
+```
+
+`events.jsonl`, in the same folder, has the same activity and the session starts
+and stops as one JSON object per line, for a script or a log collector. Against
+your own server, `loadgen` prints a line for each login and session it simulates
+unless you pass `--log-level warn`. See
+[Event output](REFERENCE.md#event-output).
 
 ## Install
 
