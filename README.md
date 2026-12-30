@@ -4,8 +4,9 @@
 
 ![A split terminal: login and session events from FreeRADIUS scroll at the top while loadgen runs below, then loadgen prints its report](docs/demo.gif)
 
-A real 10 s run at 50 logins per second, shown in real time. The events at
-the top come from the server's own log. 5% of the logins use a wrong password.
+A real 10 s run with a target of 50 logins per second, shown in real time. The
+actual rate is lower because it includes the 2 s ramp. The events at the top come
+from the server's own log. About 5% of the logins are set to use a wrong password.
 FreeRADIUS holds each rejection for 1 s, which is why p99 is 1000 ms.
 
 A load generator for RADIUS servers, written in Go. It plays the part of an ISP's
