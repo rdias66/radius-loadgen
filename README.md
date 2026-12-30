@@ -2,6 +2,18 @@
 
 [![CI](https://github.com/rdias66/radius-loadgen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rdias66/radius-loadgen/actions/workflows/ci.yml)
 
+When power returns to a neighbourhood, thousands of subscribers reconnect at
+once. Every connection goes through the provider's RADIUS server, which decides
+who gets online. radius-loadgen recreates that load in a test environment, so
+the provider can see how its systems respond and fix the weak points first.
+
+It is written in Go and plays the part of the provider's access equipment (NAS):
+it logs subscribers in, opens accounting sessions and closes them, at a set
+request rate.
+
+**[Read the docs](https://docs.rdias.me/radius-loadgen/)**, also
+[in Portuguese](https://docs.rdias.me/pt-br/radius-loadgen/).
+
 ![A split terminal: login and session events from FreeRADIUS scroll at the top while loadgen runs below, then loadgen prints its report](docs/demo.gif)
 
 A real 10 s run with a target of 50 logins per second, shown in real time. The
@@ -9,21 +21,16 @@ actual rate is lower because it includes the 2 s ramp. The events at the top com
 from the server's own log. About 5% of the logins are set to use a wrong password.
 FreeRADIUS holds each rejection for 1 s, which is why p99 is 1000 ms.
 
-A load generator for RADIUS servers, written in Go. It plays the part of an ISP's
-access devices (NAS): it logs subscribers in, opens accounting sessions and
-closes them, at a request rate you choose.
-
-Use it to find out how a RADIUS server and its database behave under load before
-real subscribers depend on them. A single test packet shows that a login works.
-It does not show what happens at 100 logins per second, when the IP pool fills
-and accounting writes queue up.
-
 It is for:
 
-- **ISP network teams** who want to know what their RADIUS server can take.
+- **Internet providers' network teams** who want to know what their systems can
+  take.
 - **DevOps engineers** who size and tune FreeRADIUS and its database.
 - **Go developers** who want a working RADIUS client and load generator to read
   or adapt.
+
+A single test packet shows that a login works. It does not show what happens at
+100 logins per second, when the IP pool fills and accounting writes queue up.
 
 The repository includes a Docker stack to test against: FreeRADIUS, PostgreSQL
 and pgBouncer, with the load generator behind a REST API.
@@ -120,8 +127,8 @@ Wed Dec 30 01:17:59 2026 : Auth: (3962) Login OK: [loaduser0445] (from client do
 
 `events.jsonl`, in the same folder, has the same activity and the session starts
 and stops as one JSON object per line, for a script or a log collector. Against
-your own server, `loadgen` prints a line for each login and session it simulates
-unless you pass `--log-level warn`. See
+a provider's system, `loadgen` prints a line for each login and session it
+simulates, unless it runs with `--log-level warn`. See
 [Event output](REFERENCE.md#event-output).
 
 ## Install
@@ -142,7 +149,7 @@ macOS blocks downloaded programs that are not signed, and these are not. To
 allow them, run `xattr -d com.apple.quarantine loadgen api seed` in the
 extracted folder.
 
-## Test your own RADIUS server
+## Test a provider's system
 
 > [!WARNING]
 > Run this only against servers you own or have permission to test. It can make
