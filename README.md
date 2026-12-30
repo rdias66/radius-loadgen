@@ -11,6 +11,9 @@ It is written in Go and plays the part of the provider's access equipment (NAS):
 it logs subscribers in, opens accounting sessions and closes them, at a set
 request rate.
 
+A single test packet shows that a login works. It does not show what happens at
+100 logins per second, when the IP pool fills and accounting writes queue up.
+
 **[Read the docs](https://docs.rdias.me/radius-loadgen/)**, also
 [in Portuguese](https://docs.rdias.me/pt-br/radius-loadgen/).
 
@@ -28,9 +31,6 @@ It is for:
 - **DevOps engineers** who size and tune FreeRADIUS and its database.
 - **Go developers** who want a working RADIUS client and load generator to read
   or adapt.
-
-A single test packet shows that a login works. It does not show what happens at
-100 logins per second, when the IP pool fills and accounting writes queue up.
 
 The repository includes a Docker stack to test against: FreeRADIUS, PostgreSQL
 and pgBouncer, with the load generator behind a REST API.
