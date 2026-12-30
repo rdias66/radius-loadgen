@@ -1,11 +1,9 @@
 #!/bin/sh
-# Status line of docs/demo.gif: real seconds since the command started.
-# The shell in docs/demo-tmux.sh writes both files, in tenths of a second.
-[ -f /tmp/started ] || exit 0
-if [ /tmp/ended -nt /tmp/started ]; then
-  label='finished in' now=$(cat /tmp/ended)
+[ -f /tmp/started_tenths ] || exit 0
+if [ /tmp/ended_tenths -nt /tmp/started_tenths ]; then
+  label='finished in' now_tenths=$(cat /tmp/ended_tenths)
 else
-  label=running now=$(date +%s%1N)
+  label=running now_tenths=$(date +%s%1N)
 fi
-tenths=$((now - $(cat /tmp/started)))
-echo "$label $((tenths / 10)).$((tenths % 10)) s"
+elapsed_tenths=$((now_tenths - $(cat /tmp/started_tenths)))
+echo "$label $((elapsed_tenths / 10)).$((elapsed_tenths % 10)) s"

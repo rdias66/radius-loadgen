@@ -1,7 +1,4 @@
 #!/bin/sh
-# Records docs/demo.gif from a real run against the Docker stack, and the same
-# recording as dist/demo/demo.mp4. Start the stack first:
-#   docker compose --profile loadgen up -d --build
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -10,6 +7,11 @@ export MSYS_NO_PATHCONV=1
 NETWORK=${NETWORK:-radius_net_local}
 EVENTS_VOLUME=${EVENTS_VOLUME:-radius-loadgen-events}
 RECORDER=radius-loadgen-recorder
+
+docker network inspect "$NETWORK" >/dev/null 2>&1 || {
+  echo 'Start the stack first: docker compose --profile loadgen up -d --build' >&2
+  exit 1
+}
 
 mkdir -p dist/demo
 arch=$(docker version --format '{{.Server.Arch}}')

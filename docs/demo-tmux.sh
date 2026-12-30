@@ -1,19 +1,17 @@
 #!/bin/sh
-# Opens the split terminal that docs/demo.tape records.
 set -eu
 cat >/tmp/bashrc <<'RC'
 export PATH=/vhs/dist/demo:$PATH
 cd /vhs/dist/demo
 PS1='\[\e[35m\]>\[\e[0m\] '
 PS2='    '
-PS0='$(date +%s%1N >/tmp/started)'
-# When the command ends, stop the timer and make room for the report.
-finish() {
-  [ -f /tmp/started ] && [ ! -f /tmp/ended ] || return
-  date +%s%1N >/tmp/ended
+PS0='$(date +%s%1N >/tmp/started_tenths)'
+stop_timer_and_enlarge_report() {
+  [ -f /tmp/started_tenths ] && [ ! -f /tmp/ended_tenths ] || return
+  date +%s%1N >/tmp/ended_tenths
   tmux resize-pane -t demo.1 -y 24
 }
-PROMPT_COMMAND=finish
+PROMPT_COMMAND=stop_timer_and_enlarge_report
 RC
 cat >/tmp/tmux.conf <<'CONF'
 set -g default-terminal "tmux-256color"
